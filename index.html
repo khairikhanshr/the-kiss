@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>the_kiss.js</title>
+<style>
+  @font-face{font-family:"Cascadia Code";src:url(fonts/CascadiaCode.woff2) format("woff2");font-weight:200 700}
+  html,body{margin:0;height:100%;background:#0a0600}
+  canvas{-webkit-font-smoothing:antialiased;display:block;margin:0 auto;width:100vw;height:100vh;height:100dvh;object-fit:contain}
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920" role="img" aria-label="Gustav Klimt's The Kiss, painted step by step with text characters"></canvas>
+<script>
+// "The Kiss" painted with text characters: plain JavaScript and Canvas 2D, no libraries, no images.
+// The panel under the picture types out lines 112-196 of this very file while they run.
+
+const W=1080,H=1920,TOP=150,CW=10,CH=16,COLS=108,ROWS=70,CELLS=COLS*ROWS,LOOP=24;
+let T=0;                                          // seconds since the loop began
+
+// ---------- maths ----------
+const clamp=p=>p<0?0:p>1?1:p, ease=p=>1-(1-p)**3, sq=n=>n*n;
+function hash(x,y){                               // repeatable noise in 0..1
+  let h=Math.imul(x,374761393)+Math.imul(y,668265263)|0;
+  h=Math.imul(h^h>>>13,1274126177);
+  return ((h^h>>>16)>>>0)/4294967296;
+}
+
+// ---------- the grid: one character per cell, the last tint() wins ----------
+const glyph=new Uint8Array(CELLS),colour=new Array(CELLS),shade=new Float32Array(CELLS),bright=new Uint8Array(CELLS);
+function tint(x,y,ch,c,k=1,b=0){
+  x=Math.round(x);y=Math.round(y);
+  if(x<0||y<0||x>=COLS||y>=ROWS)return;
+  const i=y*COLS+x;
+  glyph[i]=ch.charCodeAt(0);colour[i]=c;shade[i]=k;bright[i]=b?1:0;
+}
+
+// The picture is laid out on a 1000 x 1000 board; U,V give a cell's place on it, X,Y go back.
+const U=x=>(x+.5)/COLS*1000, V=y=>(y+.5)/ROWS*1000;
+const X=u=>u/1000*COLS-.5, Y=v=>v/1000*ROWS-.5;
+function each(fn){for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++)fn(x,y,U(x),V(y))}
+function around(u,v,r,fn){                        // every cell within r of a point
+  for(let y=Math.ceil(Y(v-r));y<=Y(v+r);y++)for(let x=Math.ceil(X(u-r));x<=X(u+r);x++){
+    const d=Math.sqrt(sq(U(x)-u)+sq(V(y)-v));
+    if(d<=r)fn(x,y,d);
+  }
+}
+
+// ---------- outlines ----------
+const ground=u=>712-.06*u+14*Math.sin(u/45);
+const cliff=v=>833.6-.11*(v-664)-.00013*sq(Math.max(0,v-664));
+let level,left,right;                             // the bell's sides at the height asked for last
+function bell(u,v){                               // how deep inside the golden bell, < 0 is outside
+  if(v!==level){
+    const shoulder=140*Math.max(0,1-v/195)**4;
+    level=v;left=269.15+shoulder;right=690.25-shoulder+110*(Math.max(0,v-228)/500)**1.3;
+  }
+  return Math.min(u-left,right-u,v-14,815-.27*Math.max(0,u-500)-v);
+}
+const dressAt=(u,v)=>bell(u,v)>=12&&u>489+.022*v;
+function oval(u,v,[cu,cv,ru,rv,c,s]){             // 0 in the middle, 1 on the edge; c,s are the tilt's cosine and sine
+  const du=u-cu,dv=v-cv;
+  return Math.sqrt(sq((du*c+dv*s)/ru)+sq((dv*c-du*s)/rv));
+}
+
+// ---------- pigments ----------
+const mix=s=>s.split(' ').map(h=>[0,2,4].map(i=>parseInt(h.slice(i,i+2),16)));
+const LEAF=mix('6d4b11 8a5f16 5a3c0c a57a23'),        [SPARK,RIM,GILT]=mix('c8c28e cfc887 bfb544');
+const GRASS=mix('295213 447221 1f410d 668128'),       BLOOM=mix('9d56b1 4f5fcb f0c331 e0d6c9 df4b27');
+const CLOAK=mix('d4a92c c5911d d4c546 ac7d18'),       BLOCK=mix('090503 ddd0ba 807d72');
+const RING=mix('d2c756 4d2f07 bfb5a2 4b2f07'),        RED=mix('ce411d e06b3a aa290f cdbb91');
+const VIOLET=mix('974398 c773b8 5f2c68 c7b794'),      BLUE=mix('2b48c1 6482ce 1d297b d4bd97');
+const SKIN=mix('f3cea7 e3b48d f1c49c'),               CURLS=mix('191106 0f0b03 336231 1a1206 140e04');
+const COPPER=mix('c4571c a24011 ce601e f1e3ce 5c6fd3'),[LASH,LIP,BLUSH]=mix('2f1906 db391b ff927c');
+
+// ---------- his robe: x, y, width, height in cells; 0 black, 1 white, 2 silver ----------
+const RECTS=[
+  [45,7,2,5,1],[32,7,3,6,0],[38,9,3,6,1],[50,9,1,4,0],[45,14,2,6,1],[34,15,1,3,0],[31,15,1,3,1],[49,18,2,7,0],
+  [42,18,1,2,0],[39,19,1,8,1],[31,21,2,2,2],[35,21,1,2,2],[42,22,4,6,0],[48,27,3,9,2],[35,27,1,4,0],[30,28,3,5,2],
+  [39,30,3,2,0],[35,34,4,9,0],[42,34,2,6,0],[30,37,3,5,0],[50,39,2,8,1],[47,41,1,7,1],[41,43,2,4,2],[37,45,2,4,2],
+  [31,46,2,3,1],[51,49,2,3,0],[37,51,2,4,0],[45,52,3,2,1],[31,52,4,3,1],[41,54,1,2,1],[52,54,1,2,0],
+].map(([x,y,w,h,c])=>({x,y,w,h,c}));
+
+// ---------- her dress: u, v, radius, pigment, sorted from the top down ----------
+// Later petals cover earlier ones. Those left almost no trace in the picture, so 4, 6, 8-10, 17, 20, 21, 25, 26, 36, 37, 45 and 46 are guesses.
+const DOTS=[
+  [537.2,251.3,19.4,RED],[556.4,259.6,23.4,RED],[644.7,265.8,37.2,RING],[512.4,269.2,20.3,RED],[520.9,282.9,14,RED],[514.4,283.6,21.7,RED],[486.9,291.3,16.4,RED],[546.9,307.5,16.5,VIOLET],
+  [548.2,324.2,15.5,VIOLET],[536,326.1,18.8,VIOLET],[549.7,326.9,19,VIOLET],[532.7,329.7,19.7,VIOLET],[571.7,331.8,20.2,VIOLET],[541.9,348.9,21.9,VIOLET],[656.7,357.1,37.7,RING],[596.7,393.2,31,RING],
+  [704.4,422.3,29.1,RING],[515.6,452.3,19,BLUE],[510.2,452.4,21.7,BLUE],[634.1,456.8,35.9,RING],[505.4,457.4,19,BLUE],[514.4,457.4,15.7,BLUE],[509.7,457.8,20.8,BLUE],[715.1,510,27.1,RING],
+  [536.6,524.3,23.7,VIOLET],[563.2,525.7,18.2,VIOLET],[590.2,529.4,13.9,VIOLET],[573.2,530.7,18.1,VIOLET],[559.5,532.8,22.8,VIOLET],[602.1,535.6,15.5,VIOLET],[656,537.9,24.5,RING],[560.6,556.5,17.4,VIOLET],
+  [613.9,590.9,36,RING],[698.5,614.3,39.8,RING],[517.5,616,24,BLUE],[530.7,627.9,23.1,BLUE],[455,628.3,14,BLUE],[520.2,628.4,14.6,BLUE],[537.3,628.8,20.2,BLUE],[509.6,629.2,16.4,BLUE],
+  [649.5,651.4,25.6,RING],[718.2,683.5,33,RING],[606,688.3,24.5,RING],[668.3,705.3,24.5,RING],[547.6,721.2,22.2,RED],[544.9,722.2,14.6,RED],[455,722.9,14,RED],[546.1,724.7,18.3,RED],
+  [579.4,727.1,17.1,RED],[566.3,734.9,15.2,RED],[539.2,739.3,19.9,RED]];
+
+// ---------- the lovers: oval, pigments, characters ----------
+const PARTS=[
+  [[385,50,95,24,.18],SKIN,'%=%'],                // his neck
+  [[532,54,90,59,0],CURLS,'%&@%#'],               // his curls
+  [[642,135,50,85,.35],COPPER,'%&%**'],           // her copper hair
+  [[469,129,27,45,.2],SKIN,'%%&'],                // his face
+  [[555,150,70,45,-.3],SKIN,'%&%'],               // her face
+  [[484,170,22,39,.25],SKIN,'|%|'],               // his fingers
+  [[540,200,33,22,-.2],SKIN,'=%='],               // her chin
+  [[492,312,28,75,-.1],SKIN,'|%)'],               // her hand
+  [[768,712,36,52,.45],SKIN,')%)'],               // her feet
+].map(([[u,v,ru,rv,a],...rest])=>[[u,v,ru,rv,Math.cos(a),Math.sin(a)],...rest]);
+const FACE=[[541.7,135.7,'-',LASH],[560.2,135.7,'-',LASH],[588,164.3,'*',BLUSH],[523.1,178.6,'~',LIP],[532.4,178.6,'~',LIP]];
+
+// ---------- the seven steps, exactly as the panel types them ----------
+
+function gold(t){
+  // gold leaf goes on flake by flake, in square patches
+  each((x,y)=>{
+    if(hash(x,y)>t/2.2)return;
+    const p=hash(x/7|0,y/4|0),h=hash(y,x);
+    const k=.75+.3*p+.12*Math.sin(T*1.6+h*40);
+    tint(x,y,'.,:;'[h*4|0],LEAF[p*4|0],k);
+  });
+  for(let i=0;i<110&&t>1;i++){        // dust drifts and glints
+    const x=(hash(i,3)*COLS+T*(.5+hash(i,5)))%COLS;
+    const y=(hash(i,4)*ROWS-T*.6*hash(i,6)+ROWS*9)%ROWS;
+    const s=Math.sin(T*2+i*1.9);
+    if(s>.5)tint(x,y,s>.9?'*':'+',SPARK,1,1);
+  }
+}
+function meadow(t){
+  // a cliff of flowers grows up, and the grass sways in the wind
+  each((x,y,u,v)=>{
+    const top=1000-ease(clamp(t/2))*(1000-ground(u));
+    if(v<top||u>cliff(v))return;
+    const h=hash(x,y),w=Math.sin(T*1.8+u/60+v/90);
+    if(h<.24)return tint(x,y,h<.06?'@':'*',
+      BLOOM[(h*99|0)%5],.9+.2*w,h<.04);
+    tint(x,y,w>.3?'/':w<-.3?'\\':'|',GRASS[h*4|0]);
+  });
+}
+function aura(t){
+  // a golden bell pours down around them; light runs across it
+  const fill=ease(clamp(t/2.2))*900,run=(T*300)%2400-200;
+  each((x,y,u,v)=>{
+    const e=bell(u,v);
+    if(e<0||v>fill+hash(x,y)*60)return;
+    const s=Math.sin(u/17+2*Math.sin(v/41)+T*.8)
+      *Math.sin(v/21+2*Math.sin(u/33)-T*.6);
+    const shine=Math.exp(-sq((u+v-run)/110));
+    const c=e<12?RIM:CLOAK[(s*2+2)&3];
+    const ch=e<12?'|':s>.35?'@':s>-.2?'o':'~';
+    tint(x,y,ch,c,1+.4*shine,shine>.85);
+  });
+}
+function robe(t){
+  // his robe: black, white and silver blocks, laid like tiles
+  RECTS.forEach((o,n)=>{
+    if(t<n*.03)return;
+    const k=o.c?.9+.18*Math.sin(T*2.4+n):1;  // pale ones shimmer
+    for(let j=0;j<o.h;j++)for(let i=0;i<o.w;i++){
+      const x=o.x+i,y=o.y+j;
+      tint(x,y,'#=:'[o.c],BLOCK[o.c],k);
+    }
+  });
+}
+function dress(t){
+  // her dress blooms: rings that keep flowing outward
+  DOTS.forEach(([u,v,size,pal],n)=>{
+    const r=size*ease(clamp((t-n*.035)/.7));
+    around(u,v,r,(x,y,d)=>{
+      if(!dressAt(U(x),V(y)))return;
+      const ring=Math.floor(d/size*3-T*1.4)&3;
+      if(d<size*.25)return tint(x,y,'@',pal[3],1.1,1);
+      tint(x,y,ring&1?'o':'0',pal[ring],1,pal!==RING&&!ring);
+    });
+  });
+}
+function lovers(t){
+  // then the two of them: her face, his curls, her copper hair
+  PARTS.forEach(([o,pal,chs],n)=>{
+    const p=ease(clamp((t-n*.18)/.9));
+    each((x,y,u,v)=>{
+      if(oval(u,v,o)>p)return;
+      const h=hash(x,y),i=h*chs.length|0;
+      tint(x,y,chs[i%chs.length],pal[i],.92+.1*Math.sin(T*2+h*9));
+    });
+  });
+  if(t>2)FACE.forEach(([u,v,ch,c])=>tint(X(u),Y(v),ch,c));
+}
+function vines(t){
+  // golden strands slip from her feet down the cliff of flowers
+  for(let i=0;i<7;i++){
+    const u0=712+i*12,len=ease(clamp(t/1.8-i*.07))*(285-i*14);
+    for(let v=735;v<735+len;v+=6){
+      const f=(v-735)/285,u=u0-30*f+14*f*Math.sin(v/38+i+T*1.3);
+      tint(X(u),Y(v),i%2?'(':')',GILT,1.1,v+12>735+len);
+    }
+  }
+}
+
+// ---------- the score: function, start, length, line number in this file ----------
+const STEPS=[[gold,.4,2.8,112],[meadow,3.2,2.6,127],[aura,5.8,2.8,138],[robe,8.6,2.8,152],[dress,11.4,2.8,163],[lovers,14.2,2.8,175],[vines,17,2.6,187]];
+
+const ctx=document.getElementById('c').getContext('2d');
+const face=(size,weight=400)=>`${weight} ${size}px "Cascadia Code",Consolas,Menlo,monospace`;
+
+// ---------- painting the grid ----------
+// Three layers: a soft wash of every cell's colour, the characters, then a glow from the bright cells added on top.
+// The shapes are bold Cascadia Code as Windows draws it: top row, then ten pixels a row, 0 clear to f solid.
+// They are stored because macOS and Linux smooth such small letters differently.
+const TYPE={
+  '.':[11,'0002bb30000005ff70000003ee4000'],
+  ',':[12,'0004ee40000005fe20000006fd00000009fb0000000af800000005730000'],
+  ':':[6,'0003dd40000005ff70000002ab3000000000000000000000000002ab30000005ff70000003dd4000'],
+  ';':[6,'0003de40000005ff70000002bb30000000000000000000000000000000000004ee40000005fe20000006fd00000009fb0000000af800000005730000'],
+  '*':[4,'00024420000005dd50000686ee68600bfeffefb028dffffd82005effe50003cfddfc30008d66d8000002002000'],
+  '+':[4,'0005ff50000005ff50000005ff50005ffffffff55ffffffff50005ff50000005ff50000005ff5000'],
+  '/':[1,'00000029820000008fa0000002cf60000006fc0000000bf70000005fd2000000af90000003ee40000007fc0000002de50000007fc0000000cf70000004fd20000009f90000000562000000'],
+  '\\':[1,'289200000009f900000005fd20000000cf700000007fc00000002df500000008fa00000003ef40000000bf800000005ee30000000bf700000006fc20000002df500000008fa00000002650'],
+  '|':[0,'0004bb40000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000005ff50000003993000'],
+  'o':[6,'007dffd70007effffe700bfd55dfb02dfa00afd20dfa00afd00bfd55dfb007effffe70007dffd700'],
+  '@':[3,'004cffe70003dfffff6009fd40bfc00cf8cfcfd33df7efdfd34ee8fb7fe34ee8f95fd34ee8fa6fd33de7efdfd30cf8cfbed309fc34000004efea9700006efffa000000588500'],
+  '~':[6,'04bd924ee42cfffedfe44efddfffd34ee407cc60'],
+  '#':[3,'004d93bc20005eb4de403cffeeffc22cffedffc2029f86eb20008f65fa0000bf67f9002dfffeffd22cffeefec303dd5be62002dc2ad400'],
+  '=':[5,'5dffffffd55effffffe5000000000000000000005effffffe55dffffffd5'],
+  '0':[3,'007dffd70006effffe600bfe77efb03dfb00bfd34efaccafe45ef9ee9fe54ef9dd9fe43dfa00afd30bfe66efb006effffe60007effe700'],
+  '%':[3,'0aefc300007feefa00009f97fc03507feefa9fe50affdefe60002affb20005dfddffc25ee99feef90750bf98fb00008feef900002bffc2'],
+  '&':[3,'005defd60002cffffd3005ef87ee7005ef70000002dfa0000004dff97ee44dfffebfd38fd4afffc08fe63dff805effffffc306dffeaefb'],
+  '(':[1,'000006bc700003bfff90000bffda60006ffb000000afe5000000cfc0000000dfc0000000dfb0000000dfb0000000bfd00000009fe60000005efb2000000affeb500000beff900000049c70'],
+  ')':[1,'06cb60000007effc2000049cffb0000000afe60000004efa0000000cfc0000000bfd0000000afd3000000bfd0000000cfc0000005efa000002bfe60004adffa00007effa000006b9400000'],
+  '-':[7,'2dffffffd22dffffffd2'],
+};
+const BACK=[10,6,0],GAIN=1.2,Q=4,QW=W/Q,QH=ROWS*CH/Q;
+const layer=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d');return {c,g,img:g.createImageData(w,h)}};
+const wash=layer(QW,QH),glow=layer(QW,QH),type=layer(W,ROWS*CH),ink=new Uint32Array(type.img.data.buffer);
+const under=new Float32Array(CELLS*3),over=new Float32Array(CELLS*3),bands=new Float32Array(QW*ROWS*3),sum=new Float32Array(QW*QH*3);
+const atlas=[];                                   // for every character: where its pixels go, and how solid they are
+for(const ch in TYPE){
+  const [top,rows]=TYPE[ch],px=atlas[ch.charCodeAt(0)]=[];
+  [...rows].forEach((v,i)=>v>'0'&&px.push((top+(i/CW|0))*W+i%CW,parseInt(v,16)*17));
+}
+function reach(size,cell,n,blur){                 // which cells a gaussian blur brings to each sample, and how much of them
+  return Array.from({length:size},(_,i)=>{
+    const at=(i+.5)*Q,first=Math.max(0,Math.floor((at-3*blur)/cell)),last=Math.min(n-1,Math.floor((at+3*blur)/cell)),w=[];
+    for(let c=first;c<=last;c++){let s=0;for(let p=.5;p<cell;p++)s+=Math.exp(-sq(c*cell+p-at)/(2*blur*blur));w.push(s/(blur*Math.sqrt(2*Math.PI)))}
+    return {first,w:Float32Array.from(w)};
+  });
+}
+const blur=(px,gain)=>({gain,x:reach(QW,CW,COLS,px),y:reach(QH,CH,ROWS,px)});
+const WASH=blur(6,.53),NEAR=blur(4,.3),FAR=blur(14,.45);
+function spread(cells,{gain,x:across,y:down}){    // adds the blurred cells to sum: along the rows first, then down
+  for(let y=0,i=0;y<ROWS;y++)for(let x=0;x<QW;x++,i+=3){
+    const {first,w}=across[x];let r=0,g=0,b=0,o=(y*COLS+first)*3;
+    for(let n=0;n<w.length;n++,o+=3){const k=w[n];r+=cells[o]*k;g+=cells[o+1]*k;b+=cells[o+2]*k}
+    bands[i]=r;bands[i+1]=g;bands[i+2]=b;
+  }
+  for(let y=0;y<QH;y++){
+    const {first,w}=down[y],row=QW*3,to=y*row;
+    for(let n=0;n<w.length;n++){const k=w[n]*gain,from=(first+n)*row;for(let x=0;x<row;x++)sum[to+x]+=bands[from+x]*k}
+  }
+}
+function lay(l,[r,g,b],mode){                     // puts sum on the canvas over a base colour
+  const d=l.img.data;
+  for(let i=0,j=0;i<sum.length;i+=3,j+=4){d[j]=sum[i]+r;d[j+1]=sum[i+1]+g;d[j+2]=sum[i+2]+b;d[j+3]=255}
+  l.g.putImageData(l.img,0,0);
+  ctx.globalCompositeOperation=mode;ctx.drawImage(l.c,0,TOP,W,ROWS*CH);ctx.globalCompositeOperation='source-over';
+}
+function paint(){
+  ink.fill(0);under.fill(0);over.fill(0);
+  for(let i=0;i<CELLS;i++){
+    if(!glyph[i])continue;
+    const k=shade[i]*GAIN,o=i*3,c=colour[i],r=Math.min(255,c[0]*k),g=Math.min(255,c[1]*k),b=Math.min(255,c[2]*k);
+    under[o]=r-BACK[0]/WASH.gain;under[o+1]=g-BACK[1]/WASH.gain;under[o+2]=b-BACK[2]/WASH.gain;
+    if(bright[i]){over[o]=r;over[o+1]=g;over[o+2]=b}
+    const rgb=r|g<<8|b<<16,at=(i/COLS|0)*CH*W+i%COLS*CW,px=atlas[glyph[i]];
+    for(let j=0;j<px.length;j+=2)if(ink[at+px[j]]>>>24<=px[j+1])ink[at+px[j]]=rgb|px[j+1]<<24;
+  }
+  sum.fill(0);spread(under,WASH);lay(wash,BACK,'source-over');
+  type.g.putImageData(type.img,0,0);ctx.drawImage(type.c,0,TOP);
+  sum.fill(0);spread(over,NEAR);spread(over,FAR);lay(glow,[0,0,0],'lighter');
+}
+
+// ---------- the terminal around it ----------
+function text(s,x,y,colour,font,align='left'){ctx.font=font;ctx.textAlign=align;ctx.fillStyle=colour;ctx.fillText(s,x,y)}
+const box=(x,y,w,h,colour)=>{ctx.fillStyle=colour;ctx.fillRect(x,y,w,h)};
+const AMBER='#f6c148',pad=(n,w)=>String(n).padStart(w,'0');
+// colour and weight of a comment, string, keyword, number, call, name and sign
+const INKS=[['#69645a',400],['#a5dc8c',500],['#ff8094',500],['#f8c04a',500],['#7cc8ff',500],['#e2dccf',500],['#8f8a7d',400]];
+const WORDS=/(\/\/.*)|('(?:\\.|[^'\\])*')|\b(function|const|let|for|if|return)\b|(\d*\.?\d+)|([A-Za-z_]\w*)(?=\()|([A-Za-z_]\w*)|([^\sA-Za-z_\d'.]|\.)/g;
+for(const s of STEPS){                            // split each function's own source into coloured words
+  s.src=s[0].toString();
+  s.words=s.src.split('\n').map(line=>[...line.matchAll(WORDS)].map(m=>({at:m.index,s:m[0],ink:INKS[m.slice(1).findIndex(Boolean)]})));
+  s.ends=s.src.split('\n').map((l,i,a)=>a.slice(0,i+1).join('\n').length);
+}
+function terminal(){
+  box(0,0,W,TOP,'#0a0600');
+  text('~/art $',44,72,'#7bd18f',face(27,700));
+  text('node the_kiss.js'.slice(0,T*45|0),44+8*ctx.measureText('0').width,72,'#f2eee4',face(27,700));
+  text(`t ${pad(T.toFixed(2),5)}s`,1036,72,'#8a867c',face(21,480),'right');
+  if(T>19.8)text('> "the kiss", gustav klimt, 1908'.slice(0,(T-19.8)*24|0),44,120,AMBER,face(25,700));
+  else{
+    const blocks=RECTS.filter((_,n)=>T-8.6>=n*.03).length,rings=DOTS.filter((_,n)=>T-11.4>n*.035+.3).length;
+    text(`blocks ${pad(blocks,2)}/${RECTS.length}  rings ${pad(rings,2)}/${DOTS.length}  strokes ${pad(glyph.reduce((n,g)=>n+(g>0),0),4)}`,44,120,'#a6a198',face(21,480));
+  }
+}
+function panel(){
+  const y0=TOP+ROWS*CH,now=STEPS.findLastIndex(s=>T>=s[1]),s=STEPS[now];
+  box(0,y0,W,H-y0,'#0f0b04');box(0,y0,W,2,'#282414');box(0,1354,W,1,'#1e1a13');
+  text('the_kiss.js',44,1320,'#eeebe2',face(22,480));box(44,1332,142,3,AMBER);
+  STEPS.forEach((_,i)=>box(826+30*i,1304,22,22,i<now?AMBER:i===now?'#fde5a5':'#2d2517'));
+  const cw=23*1200/2048;let line=0,col=0,typing=false;
+  if(s){
+    text(`step ${now+1}/${STEPS.length}  ${s[0].name}()`,808,1322,'#8a867d',face(22,480),'right');
+    const shown=Math.floor(s.src.length*clamp((T-s[1])/(s[2]*.75)));
+    typing=shown<s.src.length;line=s.ends.findIndex(e=>shown<=e);
+    const start=line?s.ends[line-1]+1:0;col=shown-start;
+    for(let i=0;i<=line;i++){
+      const y=1406+34*i;text(s[3]+i,82,y,'#45413a',face(23),'right');
+      for(const w of s.words[i]){const n=i<line?w.s.length:col-w.at;if(n>0)text(w.s.slice(0,n),104+w.at*cw,y,w.ink[0],face(23,w.ink[1]))}
+    }
+  }
+  if(typing||Math.sin(T*9)>0)box(106+col*cw,1382+34*line,8,30,AMBER);
+}
+
+function frame(t){
+  T=t;glyph.fill(0);
+  for(const [fn,start] of STEPS)if(T>=start)fn(T-start);
+  terminal();paint();panel();
+}
+Promise.all([face(23),face(27,700)].map(f=>document.fonts.load(f))).finally(()=>{
+  let zero;
+  requestAnimationFrame(function tick(ms){zero??=ms;frame((ms-zero)/1000%LOOP);requestAnimationFrame(tick)});
+});
+</script>
+</body>
+</html>
